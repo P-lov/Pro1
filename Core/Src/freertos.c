@@ -26,8 +26,21 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "usart.h"
+#include "spi.h"
+#include "gpio.h"
+#include "dma.h"
 #include <string.h>
+#include <stdio.h>
 
+/* 外设初始化函数声明 */
+extern void MX_GPIO_Init(void);
+extern void MX_DMA_Init(void);
+extern void MX_USART1_UART_Init(void);
+extern void MX_SPI1_Init(void);
+
+extern void ADS1256_ContinuousRead(uint8_t channel);
+extern void ADS1256_StartScan(void);
+extern int32_t AdcNow[8];
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -53,15 +66,20 @@ typedef struct
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
 osMessageQueueId_t logQueueHandle;
-
-/* USER CODE END Variables */
-/* Definitions for LogTask */
 osThreadId_t LogTaskHandle;
 const osThreadAttr_t LogTask_attributes = {
   .name = "LogTask",
   .stack_size = 256 * 4,
-  .priority = (osPriority_t) osPriorityBelowNormal,
+  .priority = (osPriority_t) osPriorityNormal,
 };
+
+osThreadId_t ADC_TaskHandle;                    // ADC 任务句柄
+const osThreadAttr_t ADC_Task_attributes = {    // ADC 任务属性
+    .name = "ADC_Task",
+    .stack_size = 128 * 4,
+    .priority = osPriorityNormal,
+};
+/* USER CODE END Variables */
 /* Definitions for LED_1Task */
 osThreadId_t LED_1TaskHandle;
 const osThreadAttr_t LED_1Task_attributes = {
@@ -80,6 +98,7 @@ const osThreadAttr_t LED_2Task_attributes = {
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
 void vLogTask(void *argument);
+void vADC_Task(void *argument);
 
 /* USER CODE END FunctionPrototypes */
 
@@ -115,9 +134,6 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE END RTOS_QUEUES */
 
   /* Create the thread(s) */
-  /* creation of LogTask */
-  LogTaskHandle = osThreadNew(vLogTask, NULL, &LogTask_attributes);
-
   /* creation of LED_1Task */
   LED_1TaskHandle = osThreadNew(vLED_1Task, NULL, &LED_1Task_attributes);
 
@@ -126,6 +142,10 @@ void MX_FREERTOS_Init(void) {
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
+  LogTaskHandle = osThreadNew(vLogTask, NULL, &LogTask_attributes);
+  
+  /* 创建 ADC 采集任务 */
+  ADC_TaskHandle = osThreadNew(vADC_Task, NULL, &ADC_Task_attributes);
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -148,7 +168,7 @@ void vLED_1Task(void *argument)
   for(;;)
   {
     log_puts("LED_1Task toggle PF10\r\n");
-    HAL_GPIO_TogglePin(GPIOF, GPIO_PIN_10);
+    //HAL_GPIO_TogglePin(GPIOF, GPIO_PIN_10);
     osDelay(500);
   }
   /* USER CODE END vLED_1Task */
@@ -167,8 +187,8 @@ void VLED_2Task(void *argument)
   /* Infinite loop */
   for(;;)
   {
-    log_puts("LED_2Task toggle PF9\r\n");
-    HAL_GPIO_TogglePin(GPIOF, GPIO_PIN_9);
+    log_puts("LED_2Task toggle PF999\r\n");
+    //HAL_GPIO_TogglePin(GPIOF, GPIO_PIN_9);
     osDelay(1000);
   }
   /* USER CODE END VLED_2Task */
@@ -223,6 +243,156 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
   {
   }
 }
+
+/* USER CODE BEGIN Header_vADC_Task */
+/**
+  * @brief  Function implementing the ADC_Task thread.
+  * @param  argument: Not used
+  * @retval None
+  * @note   高速采集通道1数据，通过DMA搬运，串口打印
+  */
+/* USER CODE END Header_vADC_Task */
+// void vADC_Task(void *argument)
+// {
+//   (void)argument;
+//   char msg[100];
+//   uint32_t sample_count = 0;
+  
+//   log_puts("ADC_Task started - Preparing RDATAC Mode for Ch1...\r\n");
+  
+//   /* --- 准备工作：锁定通道并开启连续读 --- */
+  
+//   // 1. 锁定通道 1 (注意：后续不再切换通道)
+//   ADS1256_SetChannal(1);
+//   osDelay(1); // 给内部多路复用器一点稳定时间
+  
+//   // 2. 发送一次同步和唤醒，确保通道切换生效
+//   ADS1256_WriteCmd(CMD_SYNC);
+//   delay_us(5);
+//   ADS1256_WriteCmd(CMD_WAKEUP);
+//   delay_us(5);
+  
+//   // 3. 给芯片下达进入“连续读模式”的指令
+//   ADS1256_Start_RDATAC();
+//   log_puts("RDATAC Mode Activated!\r\n");
+  
+//   // 4. 开启 DRDY 外部中断引脚
+//   ADS1256_StartScan();
+  
+//   /* --- 狂奔循环：只管收数据 --- */
+//   for(;;)
+//   {
+//     // A. 极速休眠：等待 EXTI 发来的标志位 (耗时约 3~5 微秒)
+//     osThreadFlagsWait(0x0001, osFlagsWaitAny, osWaitForever);
+    
+//     // B. 极限读取：不发命令，纯底层寄存器狂吸数据 (耗时不到 5 微秒)
+//     AdcNow[1] = ADS1256_ReadData_RDATAC_Fast(); 
+    
+//     // C. 数据处理与打印
+//     sample_count++;
+//     if (sample_count % 1000 == 0)
+//     {
+//       snprintf(msg, sizeof(msg), "Sample %lu: Ch1 = %ld\r\n", sample_count, AdcNow[1]);
+//       log_puts(msg);
+//     }
+//   }
+// }
+/* USER CODE BEGIN Header_vADC_Task */
+void vADC_Task(void *argument)
+{
+  (void)argument;
+  char msg[100];
+  uint32_t print_count = 0;
+  
+  log_puts("ADC_Task started - RDATAC Bare-Metal EXTI Mode\r\n");
+  
+  /* --- 准备工作：锁定通道并开启连续读 --- */
+  ADS1256_SetChannal(1);
+  osDelay(1); 
+  
+  ADS1256_WriteCmd(CMD_SYNC);
+  delay_us(5);
+  ADS1256_WriteCmd(CMD_WAKEUP);
+  delay_us(5);
+  
+  ADS1256_Start_RDATAC();
+  log_puts("RDATAC Activated! Waiting for batches...\r\n");
+  
+  // 开启中断
+  ADS1256_StartScan();
+  
+  for(;;)
+  {
+    // 这里等待的不再是 1 个数据，而是 1000 个数据采集完成的信号！
+    osThreadFlagsWait(0x0001, osFlagsWaitAny, osWaitForever);
+    
+    // 醒来后，直接拿走当前最新的 AdcNow[1] 打印
+    print_count += 1000; 
+    
+    snprintf(msg, sizeof(msg), "Sample %lu: Ch1 = %ld\r\n", print_count, AdcNow[1]);
+    log_puts(msg);
+  }
+}
+/* USER CODE END Header_vADC_Task */
+// void vADC_Task(void *argument)
+// {
+//   (void)argument;
+//   char msg[100];
+//   uint32_t sample_count = 0;
+  
+//   log_puts("ADC_Task started - waiting for EXTI signal to read SPI\r\n");
+  
+//   // 开启中断
+//   ADS1256_StartScan();
+  
+//   for(;;)
+//   {
+//     // 1. 死等外部中断发来的起床信号 (0x0001)
+//     osThreadFlagsWait(0x0001, osFlagsWaitAny, osWaitForever);
+    
+//     // 2. 收到信号，说明 DRDY 拉低了。安全地调用你说的这个函数！
+//     ADS1256_ContinuousRead(1); 
+    
+//     // 3. 上面的函数执行完，数据已经存进了 AdcNow[1] 中，拿出来打印
+//     sample_count++;
+//     if (sample_count % 1000 == 0)
+//     {
+//       snprintf(msg, sizeof(msg), "Sample %lu: Ch1 = %ld\r\n", sample_count, AdcNow[1]);
+//       log_puts(msg);
+//     }
+//   }
+// }
+// void vADC_Task(void *argument)
+// {
+//   (void)argument;
+  
+//   char msg[100];
+//   int32_t adc_data;
+//   uint32_t sample_count = 0;
+  
+//   /* ADS1256 已在 main() 中初始化 */
+//   log_puts("ADC_Task started - ready to sample Ch1\r\n");
+  
+//   /* 高速采集循环 - 通道 1 */
+//   for(;;)
+//   {
+//     /* 采集通道 1 的单次数据 */
+//     adc_data = ADS1256_ReadAdc(1);
+    
+//     sample_count++;
+    
+//     /* 每采集 1000 个数据打印一次 */
+//     if (sample_count % 1000 == 0)
+//     {
+//       snprintf(msg, sizeof(msg), "Sample %lu: Ch1 = %ld (0x%08lx)\r\n", 
+//                sample_count, adc_data, (uint32_t)adc_data);
+//       log_puts(msg);
+//     }
+//     //osDelay(1);
+//     taskYIELD();
+//   }
+//   /* USER CODE END vADC_Task */
+// }
 
 /* USER CODE END Application */
 
